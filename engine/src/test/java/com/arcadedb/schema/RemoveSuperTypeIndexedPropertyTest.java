@@ -302,13 +302,15 @@ class RemoveSuperTypeIndexedPropertyTest extends TestHelper {
         .hasMessageContaining("'k'")//
         .hasMessageContaining("'C[k]'");
 
-    // the addition came first and stays, the removal is what was refused: C still has its k
+    // the removal is what was refused, and the addition in front of it is taken back with it (issue #15441): C still has its k
     assertUnchanged("C", "P", "C[k]");
+    assertThat(superTypeNames("C")).containsExactly("P");
   }
 
   @Test
   void removingTwoSuperTypesOfWhichOneStillProvidesThePropertyStopsAtTheSecond() {
-    // each removal is judged against the real state: the first one leaves C its k (Q has it), the second would not
+    // each removal is judged against the real state: the first one leaves C its k (Q has it), the second would not, and the
+    // statement that is refused takes the first one back (issue #15441)
     database.command("sql", "CREATE DOCUMENT TYPE P");
     database.command("sql", "CREATE PROPERTY P.k INTEGER");
     database.command("sql", "CREATE DOCUMENT TYPE Q");
@@ -321,9 +323,10 @@ class RemoveSuperTypeIndexedPropertyTest extends TestHelper {
         .hasMessageContaining("'C[k]'")//
         .hasMessageContaining("removing 'Q'");
 
-    // the index never stood on a property its type lost: C keeps k through Q
+    // the index never stood on a property its type lost: C keeps k, and both links, in the order it had them
     assertUnchanged("C", "Q", "C[k]");
-    assertThat(superTypeNames("C")).containsExactly("Q");
+    assertUnchanged("C", "P", "C[k]");
+    assertThat(superTypeNames("C")).containsExactly("P", "Q");
   }
 
   @Test
@@ -405,6 +408,29 @@ class RemoveSuperTypeIndexedPropertyTest extends TestHelper {
 
     assertThat(database.getSchema().getType("C").isSubTypeOf("P")).isFalse();
     assertThat(database.getSchema().existsIndex("P[k]")).isTrue();
+  }
+
+  @Test
+  void setSuperTypesRefusedForTheNewSuperTypeKeepsTheOldOnes() {
+    // issue #15980: the removals run before the additions, so a new super type refused for a property declared
+    // with another kind left the type without the super types it had
+    database.command("sql", "CREATE DOCUMENT TYPE P");
+    database.command("sql", "CREATE DOCUMENT TYPE R");
+    database.command("sql", "CREATE DOCUMENT TYPE Q");
+    database.command("sql", "CREATE PROPERTY Q.code INTEGER");
+    database.command("sql", "CREATE DOCUMENT TYPE C EXTENDS P, R");
+    database.command("sql", "CREATE PROPERTY C.code STRING");
+
+    final DocumentType type = database.getSchema().getType("C");
+    assertThatThrownBy(() -> type.setSuperTypes(List.of(database.getSchema().getType("Q"))))//
+        .isInstanceOf(SchemaException.class)//
+        .hasMessageContaining("'code'");
+
+    assertThat(superTypeNames("C")).containsExactly("P", "R");
+    assertThat(database.getSchema().getType("P").getSubTypes()).extracting(DocumentType::getName).contains("C");
+    assertThat(database.getSchema().getType("R").getSubTypes()).extracting(DocumentType::getName).contains("C");
+    reopenDatabase();
+    assertThat(superTypeNames("C")).containsExactly("P", "R");
   }
 
   private List<String> superTypeNames(final String type) {
